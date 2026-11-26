@@ -46,6 +46,9 @@ functor = ( graph ) ->
   root = Trie.make()
   for edge in graph.getInterEdges()
     bindEdge root, graph, edge
+  for edge in graph.getIntraEdges()
+    if edge.source.startsWith "atlas://cdn@sky/"
+      bindEdge root, graph, edge
   root
 
 export default functor

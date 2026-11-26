@@ -42,7 +42,40 @@ testCompaction = ->
   library = Trie.make "targetB"
   verifyCompacted ( compact setupTrie source, library ), source, library
 
+testScopedPreservation = ->
+  root = Trie.make()
+  handleTarget = Trie.make "handle.js"
+  sharedTarget = Trie.make "shared.js"
+  onceTarget = Trie.make "once.js"
+  joyTarget = Trie.make "joy.js"
+
+  src = root.upsertPath [
+    "cdn@sky/@dashkite/wayland@0.1.0"
+    "build"
+    "browser"
+    "src"
+  ]
+  index = src.upsertPath [ "index.js" ]
+  index.bindings.set "./handle", handleTarget
+  index.bindings.set "../shared", sharedTarget
+  index.bindings.set "#helpers/once", onceTarget
+  index.bindings.set "@dashkite/joy", joyTarget
+
+  other = src.upsertPath [ "other.js" ]
+  other.bindings.set "@dashkite/joy", joyTarget
+
+  compact root
+
+  assert.equal ( root.bindings.get "@dashkite/joy" ), joyTarget
+  assert.equal ( src.bindings.size ), 0
+  assert.equal ( index.bindings.get "./handle" ), handleTarget
+  assert.equal ( index.bindings.get "../shared" ), sharedTarget
+  assert.equal ( index.bindings.get "#helpers/once" ), onceTarget
+  assert.equal ( index.bindings.has "@dashkite/joy" ), false
+
 export default ->
   [
     test "safely lifts scopes without label collisions", testCompaction
+    test "never lifts relative or # specifiers out of enclosing scope",
+      testScopedPreservation
   ]

@@ -33,6 +33,14 @@ validateOptions = ajv.compile
       type: "array"
       items:
         type: "string"
+    platform:
+      type: "string"
+      enum: [ "node", "browser", "neutral" ]
+    conditions:
+      type: "array"
+      items:
+        type: "string"
+        minLength: 1
 
 normalizeOptions = ( options ) ->
   if validateOptions options
@@ -49,10 +57,12 @@ createContext = ( entries, options = {}) ->
   options: normalizeOptions options
 
 analyzeDependencies = ( context ) ->
+  platform = context.options.platform ? "node"
+  conditions = context.options.conditions ? [ platform ]
   dependencies = analyze context.entries, {
     context.options...
-    platform: "node"
-    conditions: [ "node" ]
+    platform
+    conditions
   }
   { context..., dependencies }
 
@@ -64,7 +74,7 @@ prepareContext = pipe [
 applyFunctors = ( graph, resolvers ) ->
   initial = baseline graph
   compacted = compact initial
-  compressed = compress compacted
+  compressed = compress compacted, resolvers
   resolved = resolve compressed, resolvers
   importMap = serialize resolved, resolvers
   { graph, baseline: initial, compacted, compressed, resolved, importMap }

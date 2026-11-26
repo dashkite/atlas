@@ -1,7 +1,17 @@
 import assert from "@dashkite/assert"
 import { test } from "@dashkite/amen"
 import { isString, isArray } from "@dashkite/joy/type"
-import { Registry, Application, Node, CDN, Local } from "../src/resolvers/index"
+import FS from "node:fs/promises"
+import Path from "node:path"
+import OS from "node:os"
+import {
+  Registry
+  Application
+  Node
+  CDN
+  Local
+  Sky
+} from "../src/resolvers/index"
 import presets from "../src/presets/index"
 
 template = "https://unpkg.com/{scope?}/{versioned}/{path*}"
@@ -32,6 +42,32 @@ Stub =
       encode: -> "atlas://#{name}"
       decode: -> {}
       resolve: -> "http://#{name}"
+
+withSkyFixture = ( action ) ->
+  root = await FS.mkdtemp Path.join OS.tmpdir(), "atlas-sky-"
+  try
+    appDir = Path.join root, "app"
+    pkgDir = Path.join appDir, "node_modules", "@dashkite", "alpha"
+    siblingDir = Path.join root, "beta"
+    siblingNodeModules = Path.join appDir, "node_modules", "@dashkite", "beta"
+
+    await FS.mkdir ( Path.join pkgDir, ".sky" ), recursive: true
+    await FS.mkdir ( Path.join pkgDir, "build", "browser", "src" ),
+      recursive: true
+    await FS.mkdir ( Path.join pkgDir, "build", "node", "src" ),
+      recursive: true
+    await FS.writeFile ( Path.join pkgDir, ".sky", "hashes.yaml" ),
+      "build/browser/src/index.js: AbCd1234\n"
+
+    await FS.mkdir ( Path.join siblingDir, ".sky" ), recursive: true
+    await FS.mkdir ( Path.join siblingNodeModules, "build", "browser", "src" ),
+      recursive: true
+    await FS.writeFile ( Path.join siblingDir, ".sky", "hashes.yaml" ),
+      "build/browser/src/index.js: SibL5678\n"
+
+    await action { root, appDir, pkgDir, siblingDir }
+  finally
+    await FS.rm root, recursive: true, force: true
 
 export default -> [
   test "Registry & Meta Resolver", [
@@ -253,6 +289,212 @@ export default -> [
       assert.equal "file:///root", url
   ]
 
+  test "Sky Resolver", [
+    test "defaults origin, scope, strict, and compressible: false", ->
+      resolver = Sky.make()
+      assert.equal resolver.origin, "https://modules.dashkite.com"
+      assert.equal resolver.scope, "@dashkite"
+      assert.equal resolver.strict, false
+      assert.equal resolver.compressible, false
+
+    test "validates origin protocol and strips trailing slash", ->
+      resolver = Sky.make origin: "https://cdn.example.com/"
+      assert.equal resolver.origin, "https://cdn.example.com"
+      assert.throws ( -> Sky.make origin: "ftp://cdn.example.com" ),
+        "Sky resolver origin must use http or https: ftp://cdn.example.com"
+      assert.throws ( -> Sky.make origin: "not-a-url" ),
+        "Invalid Sky resolver origin: not-a-url"
+
+    test "matches @dashkite browser file from module.path hashes", ->
+      await withSkyFixture ({ appDir }) ->
+        resolver = Sky.make root: appDir
+        matched = resolver.match
+          source: "node_modules/@dashkite/alpha/build/browser/src/index.js"
+          module:
+            name: "@dashkite/alpha"
+            version: "1.0.0"
+            path: "node_modules/@dashkite/alpha"
+          cwd: appDir
+        assert.equal matched, true
+
+    test "falls back to sibling ../<shortName>/.sky/hashes.yaml", ->
+      await withSkyFixture ({ appDir }) ->
+        resolver = Sky.make root: appDir
+        matched = resolver.match
+          source: "node_modules/@dashkite/beta/build/browser/src/index.js"
+          module:
+            name: "@dashkite/beta"
+            version: "1.0.0"
+            path: "node_modules/@dashkite/beta"
+          cwd: appDir
+        assert.equal matched, true
+
+    test "returns false when node build path is absent from hashes", ->
+      await withSkyFixture ({ appDir }) ->
+        resolver = Sky.make root: appDir, strict: true
+        matched = resolver.match
+          source: "node_modules/@dashkite/alpha/build/node/src/index.js"
+          module:
+            name: "@dashkite/alpha"
+            version: "1.0.0"
+            path: "node_modules/@dashkite/alpha"
+          cwd: appDir
+        assert.equal matched, false
+
+    test "returns false for non-matching scope", ->
+      await withSkyFixture ({ appDir }) ->
+        resolver = Sky.make root: appDir
+        matched = resolver.match
+          source: "node_modules/lodash/index.js"
+          module:
+            name: "lodash"
+            version: "4.17.21"
+            path: "node_modules/lodash"
+          cwd: appDir
+        assert.equal matched, false
+
+    test "throws in strict mode when build/browser file lacks hash", ->
+      await withSkyFixture ({ appDir }) ->
+        resolver = Sky.make root: appDir, strict: true
+        assert.throws ( ->
+          resolver.match
+            source: "node_modules/@dashkite/alpha/build/browser/src/other.js"
+            module:
+              name: "@dashkite/alpha"
+              version: "1.0.0"
+              path: "node_modules/@dashkite/alpha"
+            cwd: appDir
+        ), "No hash for [ build/browser/src/other.js ] in [ @dashkite/alpha ]"
+
+        assert.throws ( ->
+          resolver.match
+            source:
+              "node_modules/@dashkite/missing/build/browser/src/index.js"
+            module:
+              name: "@dashkite/missing"
+              version: "1.0.0"
+              path: "node_modules/@dashkite/missing"
+            cwd: appDir
+        ), "Missing .sky/hashes.yaml for [ @dashkite/missing ]"
+
+    test "encodes, decodes, and resolves atlas://cdn@sky URLs", ->
+      await withSkyFixture ({ appDir }) ->
+        resolver = Sky.make
+          root: appDir
+          origin: "https://modules.dashkite.com/"
+        url = resolver.encode
+          resolver: "cdn@sky"
+          module: { name: "@dashkite/alpha", version: "1.0.0" }
+          path: "/build/browser/src/index.js"
+        assert.equal url,
+          "atlas://cdn@sky/@dashkite/alpha@1.0.0/build/browser/src/index.js"
+
+        descriptor = resolver.decode url
+        assert.equal descriptor.resolver, "cdn@sky"
+        assert.equal descriptor.module.scope, "@dashkite"
+        assert.equal descriptor.module.name, "alpha"
+
+        resolved = resolver.resolve url
+        expectedUrl = "https://modules.dashkite.com/@dashkite/alpha/" +
+          "AbCd1234/build/browser/src/index.js"
+        assert.equal resolved, expectedUrl
+
+    test "throws on resolve when hash entry is missing", ->
+      await withSkyFixture ({ appDir }) ->
+        resolver = Sky.make root: appDir
+        url =
+          "atlas://cdn@sky/@dashkite/alpha@1.0.0/build/browser/src/missing.js"
+        assert.throws ( -> resolver.resolve url ),
+          "No hash for [ build/browser/src/missing.js ] in [ @dashkite/alpha ]"
+
+    test "does not leak stale hashes across cwd switches", ->
+      root = await FS.mkdtemp Path.join OS.tmpdir(), "atlas-sky-cwd-"
+      try
+        writeProj = ( name, hash ) ->
+          projDir = Path.join root, name
+          pkgDir = Path.join projDir, "node_modules", "@dashkite", "pkg"
+          await FS.mkdir ( Path.join pkgDir, "build", "browser", "src" ),
+            recursive: true
+          if hash?
+            await FS.mkdir ( Path.join pkgDir, ".sky" ), recursive: true
+            await FS.writeFile ( Path.join pkgDir, ".sky", "hashes.yaml" ),
+              "build/browser/src/index.js: #{hash}\n"
+          projDir
+
+        projA = await writeProj "projA", "HashA111"
+        projB = await writeProj "projB", null
+        projC = await writeProj "projC", "HashC333"
+
+        resolver = Sky.make root: projA
+        pkgModule =
+          name: "@dashkite/pkg"
+          version: "1.0.0"
+          path: "node_modules/@dashkite/pkg"
+        source = "node_modules/@dashkite/pkg/build/browser/src/index.js"
+        skyUrl =
+          "atlas://cdn@sky/@dashkite/pkg@1.0.0/build/browser/src/index.js"
+
+        assert.equal (
+          resolver.match { source, module: pkgModule, cwd: projA }
+        ), true
+        assert.equal ( resolver.resolve skyUrl ),
+          "https://modules.dashkite.com/@dashkite/pkg/HashA111/" +
+          "build/browser/src/index.js"
+
+        assert.equal (
+          resolver.match { source, module: pkgModule, cwd: projB }
+        ), false
+        assert.throws ( -> resolver.resolve skyUrl ),
+          "No hash for [ build/browser/src/index.js ] in [ @dashkite/pkg ]"
+
+        assert.equal (
+          resolver.match { source, module: pkgModule, cwd: projC }
+        ), true
+        assert.equal ( resolver.resolve skyUrl ),
+          "https://modules.dashkite.com/@dashkite/pkg/HashC333/" +
+          "build/browser/src/index.js"
+      finally
+        await FS.rm root, recursive: true, force: true
+
+    test "isolates multiple versions of same package in one cwd", ->
+      root = await FS.mkdtemp Path.join OS.tmpdir(), "atlas-sky-ver-"
+      try
+        v1Path = "node_modules/@dashkite/pkg"
+        v2Path = "node_modules/nested/node_modules/@dashkite/pkg"
+        for [ relPkg, hash ] in [[ v1Path, "HashV100" ], [ v2Path, "HashV200" ]]
+          pkgDir = Path.join root, relPkg
+          await FS.mkdir ( Path.join pkgDir, ".sky" ), recursive: true
+          await FS.mkdir ( Path.join pkgDir, "build", "browser", "src" ),
+            recursive: true
+          await FS.writeFile ( Path.join pkgDir, ".sky", "hashes.yaml" ),
+            "build/browser/src/index.js: #{hash}\n"
+
+        resolver = Sky.make root: root
+        matchV1 = resolver.match
+          source: "#{v1Path}/build/browser/src/index.js"
+          module: { name: "@dashkite/pkg", version: "1.0.0", path: v1Path }
+          cwd: root
+        assert.equal matchV1, true
+        matchV2 = resolver.match
+          source: "#{v2Path}/build/browser/src/index.js"
+          module: { name: "@dashkite/pkg", version: "2.0.0", path: v2Path }
+          cwd: root
+        assert.equal matchV2, true
+
+        urlV1 =
+          "atlas://cdn@sky/@dashkite/pkg@1.0.0/build/browser/src/index.js"
+        urlV2 =
+          "atlas://cdn@sky/@dashkite/pkg@2.0.0/build/browser/src/index.js"
+        assert.equal ( resolver.resolve urlV1 ),
+          "https://modules.dashkite.com/@dashkite/pkg/HashV100/" +
+          "build/browser/src/index.js"
+        assert.equal ( resolver.resolve urlV2 ),
+          "https://modules.dashkite.com/@dashkite/pkg/HashV200/" +
+          "build/browser/src/index.js"
+      finally
+        await FS.rm root, recursive: true, force: true
+  ]
+
   test "Resolver Presets", [
     test "Node preset exports keys", ->
       keys = presets.node
@@ -260,10 +502,9 @@ export default -> [
       assert keys.includes "application"
       assert keys.includes "node"
 
-    test "Browser preset exports keys", ->
+    test "Browser preset prioritizes cdn@sky", ->
       keys = presets.browser
-      assert isArray keys
-      assert keys.includes "application"
-      assert keys.some ( key ) -> key.startsWith "cdn"
+      assert.deepEqual keys,
+        [ "application", "cdn@sky", "local@default", "cdn@unpkg" ]
   ]
 ]

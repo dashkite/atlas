@@ -37,18 +37,27 @@ Atlas strictly separates pipeline execution directories from resolver configurat
 
 The `ingest` stage consumes the dependency reactor from `analyze` and constructs a `ModuleGraph`:
 - **Inode Deduplication**: Because package managers like `pnpm` create symlinked virtual stores pointing to hard-linked files, `esbuild` can emit multiple paths that refer to the same physical file on disk. `ingest` checks `(await FS.stat(Path.resolve(cwd, path))).ino` and caches the encoded `atlas://` URL by inode so identical files always collapse to a single vertex in `ModuleGraph`.
-- **Canonical `atlas://` URLs**: Each dependency is matched against a composite Meta Resolver (`Resolvers.Registry.make(keys)`) with `context = { source: target.source.path, cwd }` and encoded into a canonical `atlas://` URL (`atlas://application/...`, `atlas://local@key/...`, `atlas://node/...`, or `atlas://cdn@key/...`).
+- **Canonical `atlas://` URLs**: Each dependency is matched against a composite Meta Resolver (`Resolvers.Registry.make(keys)`) with `context = { source: target.source.path, module: target.module, cwd }` and encoded into a canonical `atlas://` URL (`atlas://application/...`, `atlas://local@key/...`, `atlas://node/...`, or `atlas://cdn@key/...`).
+
+### Sky Module CDN (`cdn@sky`) and Per-File Content Hashes
+
+Unlike npm CDNs (`unpkg`, `jsdelivr`, `esm.sh`) that expose an entire package under a single versioned directory prefix, the Sky module CDN addresses each published browser file under a per-file content hash (`https://modules.dashkite.com/@scope/name/<hash>/build/browser/src/...`) recorded in `.sky/hashes.yaml`. This affects the import map pipeline in four places:
+
+1. **Resolution & Caching (`Resolvers.Sky`)**: `SkyResolver.match` reads and caches `.sky/hashes.yaml` synchronously (checking `module.path` first, then sibling `../<shortName>/.sky/hashes.yaml`) because `ResolverRegistry` requires synchronous `match` and `resolve` methods. Cached hashes are scoped by `(baseDir, pkgName, modulePath)` and versioned per `baseDir`, evicting stale entries when `.sky/hashes.yaml` is absent so multi-version dependencies and sequential `cwd` switches never leak hashes. Non-browser build paths (such as `build/node/src/...`) absent from `.sky/hashes.yaml` fall through to subsequent resolvers (`local@default` or `cdn@unpkg`).
+2. **Intra-Package Edges (`baseline`)**: Extensionless relative imports (`./handle`) and `#` subpath aliases (`#helpers/once`) inside `cdn@sky` modules must be mapped explicitly in `scopes`, because per-file hashes change the directory structure seen by the browser. `baseline` therefore emits `intra` edges for `atlas://cdn@sky/` sources while keeping `application` `intra` edges omitted.
+3. **Scope Preservation & Compression Opt-Out (`compaction`, `compression`)**: `compaction` never lifts relative (`./`, `../`) or `#` specifiers out of their enclosing file scope, and `compression` skips targets belonging to `cdn@sky` or any resolver with `compressible: false` so per-file URLs are never collapsed into nonexistent directory prefixes.
+4. **WHATWG Scope Key Normalization (`serialization`)**: Under `http://` and `https://` scope keys, `serialization` resolves relative `./` and `../` binding labels via `new URL(label, key).href` so browser import map lookups match the importing module's resolved URL, while preserving `#` aliases and bare specifiers verbatim.
 
 ### Functor Pipelines
 
 Once `ingest` produces a `ModuleGraph`, Atlas applies category-theoretic functor pipelines depending on the target output:
 
 #### 1. Import Map Generation (`generate`)
-1. **`baseline` (`functors/baseline`)**: Projects the `ModuleGraph` into a baseline scope trie containing exact module-scoped mappings.
-2. **`compact` (`functors/compaction`)**: Safely lifts common mappings toward parent scopes or the root `imports` block without introducing shadowing conflicts.
-3. **`compress` (`functors/compression`)**: Collapses file-level mappings sharing common directory prefixes into trailing-slash directory prefix mappings.
+1. **`baseline` (`functors/baseline`)**: Projects the `ModuleGraph` into a baseline scope trie containing exact module-scoped mappings (including `intra` edges for `atlas://cdn@sky/` sources).
+2. **`compact` (`functors/compaction`)**: Safely lifts common non-relative, non-`#` mappings toward parent scopes or the root `imports` block without introducing shadowing conflicts.
+3. **`compress` (`functors/compression`)**: Collapses compressible file-level mappings sharing common directory prefixes into trailing-slash directory prefix mappings (skipping non-compressible targets such as `cdn@sky`).
 4. **`resolve` (`functors/resolution`)**: Translates canonical `atlas://` target and scope URLs into runtime URLs (`https://...` or `file://...`) via `metaResolver.resolve`.
-5. **`serialize` (`functors/serialization`)**: Formats the resolved trie into a standard WHATWG `{ imports, scopes }` JSON object.
+5. **`serialize` (`functors/serialization`)**: Formats the resolved trie into a standard WHATWG `{ imports, scopes }` JSON object, normalizing relative `./`/`../` keys under `http://`/`https://` scopes.
 
 #### 2. Application Bundling (`bundle`)
 1. **`quotient` (`functors/quotient`)**: Contracts intra-package edges (`./`, `../`, `#`) so each package version forms a single strongly connected component in a `ComponentGraph`.

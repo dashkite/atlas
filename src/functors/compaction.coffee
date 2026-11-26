@@ -1,9 +1,15 @@
+isScopedSpecifier = ( label ) ->
+  ( label.startsWith "./" ) ||
+  ( label.startsWith "../" ) ||
+  ( label.startsWith "#" )
+
 promoteBinding = ( node, parent, [ label, target ]) ->
-  if !parent.bindings.has label
-    parent.bindings.set label, target
-    node.bindings.delete label
-  else if ( parent.bindings.get label ) == target
-    node.bindings.delete label
+  if !( isScopedSpecifier label )
+    if !parent.bindings.has label
+      parent.bindings.set label, target
+      node.bindings.delete label
+    else if ( parent.bindings.get label ) == target
+      node.bindings.delete label
   return
 
 promoteBindings = ( node, parent ) ->

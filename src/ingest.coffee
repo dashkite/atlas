@@ -49,7 +49,10 @@ class ModuleURLResolver
     descriptor
 
   matchKey: ( target ) ->
-    key = @registry.match { source: target.source.path, @cwd }
+    key = @registry.match
+      source: target.source.path
+      module: target.module
+      cwd: @cwd
     if key?
       key
     else

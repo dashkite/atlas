@@ -11,12 +11,13 @@ import browserPreset from "@dashkite/atlas/presets/browser"
 map = await generate "index.js",
   cwd: "/path/to/app"
   source: "build/browser/src"
+  platform: "browser"
   resolvers: browserPreset
 ```
 
-1. We import `generate` from `@dashkite/atlas` and the default browser resolver key list (`["application", "local@default", "cdn@unpkg"]`) from `@dashkite/atlas/presets/browser`.
-2. We specify `cwd` as the root of the target package (where `package.json` and `node_modules` live) and `source` as `"build/browser/src"` (relative to `cwd`).
-3. `generate` resolves `"index.js"` against `source`, analyzes its dependency tree relative to `cwd`, ingests and deduplicates all modules into a `ModuleGraph`, and runs the baseline, compaction, compression, resolution, and serialization functors to produce `{ imports, scopes }`.
+1. We import `generate` from `@dashkite/atlas` and the default browser resolver key list (`["application", "cdn@sky", "local@default", "cdn@unpkg"]`) from `@dashkite/atlas/presets/browser`.
+2. We specify `cwd` as the root of the target package (where `package.json` and `node_modules` live), `source` as `"build/browser/src"` (relative to `cwd`), and `platform: "browser"` so browser export conditions are selected.
+3. `generate` resolves `"index.js"` against `source`, analyzes its dependency tree relative to `cwd`, ingests and deduplicates all modules into a `ModuleGraph` (matching `@dashkite/*` browser files against `.sky/hashes.yaml` via `cdn@sky` ahead of `local@default` and `cdn@unpkg`), and runs the baseline, compaction, compression, resolution, and serialization functors to produce `{ imports, scopes }`.
 
 ## Bundling an AWS Lambda or Node.js entry point
 
@@ -62,3 +63,23 @@ map = await generate "index.js",
 
 1. Resolver instances are configured once via `.make({ root, patterns })` (or `.make({ template })` for `CDN`) and registered under a named key in `Resolvers.Registry`.
 2. Pipeline functions (`generate` and `bundle`) receive an ordered array of registered resolver keys in `options.resolvers`, keeping static resolver configuration (`root`) cleanly separated from pipeline execution options (`cwd` and `source`).
+
+## Configuring a custom Sky module CDN origin
+
+To target a non-default Sky module CDN origin (such as a development module bucket) or enable strict `.sky/hashes.yaml` validation for browser builds, register a configured `Resolvers.Sky` instance under `"cdn@sky"`:
+
+```coffeescript
+import { generate, Resolvers } from "@dashkite/atlas"
+import browserPreset from "@dashkite/atlas/presets/browser"
+
+Resolvers.Registry.register "cdn@sky",
+  Resolvers.Sky.make
+    origin: "https://modules-dev.example.com"
+    strict: true
+
+map = await generate "index.js",
+  cwd: "/path/to/app"
+  source: "build/browser/src"
+  platform: "browser"
+  resolvers: browserPreset
+```

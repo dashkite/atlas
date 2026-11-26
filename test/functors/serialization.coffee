@@ -15,18 +15,19 @@ Expectations =
       helper: "/src/helper.js"
     scopes:
       "https://cdn.example.com/@dashkite/maeve@1.0.0/":
-        "./": Targets.parent
+        "https://cdn.example.com/@dashkite/maeve@1.0.0/": Targets.parent
 
   nested:
     imports:
       helper: "/src/helper.js"
     scopes:
       "https://cdn.example.com/@dashkite/maeve@1.0.0/":
-        "./": Targets.parent
+        "https://cdn.example.com/@dashkite/maeve@1.0.0/": Targets.parent
       "https://cdn.example.com/@dashkite/maeve@1.0.0/node/nested@0.1.0/":
-        "./": Targets.child
+        "https://cdn.example.com/@dashkite/maeve@1.0.0/node/nested@0.1.0/":
+          Targets.child
       "https://cdn.example.com/foo@2.0.0/":
-        "./": Targets.sibling
+        "https://cdn.example.com/foo@2.0.0/": Targets.sibling
 
 bindScope = ( node, path, target ) ->
   scope = node.upsertPath path
@@ -76,4 +77,53 @@ export default ->
       serialize root, [ "node" ]
       assert.deepEqual ( Array.from root.bindings ), Array.from bindings
       assert.deepEqual ( Array.from root.children ), Array.from children
+
+    test "normalizes relative keys under HTTP scopes cleanly", ->
+      skyOrigin = "https://modules.dashkite.com"
+      pkgBase = "#{skyOrigin}/@dashkite/wayland"
+      scopeHref = "#{pkgBase}/abc12345/build/browser/src/sub/index.js"
+      handleHref = "#{pkgBase}/def67890/build/browser/src/sub/handle.js"
+      sharedHref = "#{pkgBase}/ghi11111/build/browser/src/shared.js"
+      onceHref = "#{pkgBase}/jkl22222/build/browser/src/helpers/once.js"
+      joyHref = "https://unpkg.com/@dashkite/joy@0.12.40/index.js"
+      normHandle = "#{pkgBase}/abc12345/build/browser/src/sub/handle"
+      normShared = "#{pkgBase}/abc12345/build/browser/src/shared"
+
+      Registry.register "sky-test",
+        resolve: ( url ) ->
+          if url.includes "app"
+            "file:///workspace/app/src/index.js"
+          else
+            scopeHref
+
+      root = Trie.make()
+      httpScope = root.upsertPath [ "sky-test", "mod" ]
+      httpScope
+        .bindings
+        .set "./handle", handleHref
+      httpScope
+        .bindings
+        .set "../shared", sharedHref
+      httpScope
+        .bindings
+        .set "#helpers/once", onceHref
+      httpScope
+        .bindings
+        .set "@dashkite/joy", joyHref
+
+      fileScope = root.upsertPath [ "sky-test", "app" ]
+      fileScope
+        .bindings
+        .set "./local", "file:///workspace/app/src/local.js"
+
+      map = serialize root, [ "sky-test" ]
+      expectedHttp = {}
+      expectedHttp[ normHandle ] = handleHref
+      expectedHttp[ normShared ] = sharedHref
+      expectedHttp[ "#helpers/once" ] = onceHref
+      expectedHttp[ "@dashkite/joy" ] = joyHref
+
+      assert.deepEqual map.scopes[ scopeHref ], expectedHttp
+      assert.deepEqual map.scopes[ "file:///workspace/app/src/index.js" ],
+        "./local": "file:///workspace/app/src/local.js"
   ]

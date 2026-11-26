@@ -1,6 +1,8 @@
-import { Registry, Application, CDN, Local } from "../resolvers/index"
+import { Registry, Application, CDN, Local, Sky } from "../resolvers/index"
 
 Registry.register "application", Application.make()
+
+Registry.register "cdn@sky", Sky.make()
 
 Registry.register "cdn@unpkg", CDN.make template: ( descriptor ) ->
   if descriptor.module.scope
@@ -22,4 +24,4 @@ Registry.register "cdn@esm", CDN.make template: ( descriptor ) ->
 
 Registry.register "local@default", Local.make root: process.cwd()
 
-export default [ "application", "local@default", "cdn@unpkg" ]
+export default [ "application", "cdn@sky", "local@default", "cdn@unpkg" ]
