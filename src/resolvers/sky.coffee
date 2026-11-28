@@ -6,7 +6,6 @@ import yaml from "js-yaml"
 import { isObject, isString } from "@dashkite/joy/type"
 import AtlasURL from "../url"
 
-defaultOrigin = "https://modules.dashkite.com"
 defaultScope = "@dashkite"
 
 ajv = new AJV()
@@ -37,12 +36,17 @@ validateOrigin = ( origin ) ->
 
 normalizeConfiguration = ( configuration = {}) ->
   if validateConfiguration configuration
-    origin = validateOrigin ( configuration.origin ? defaultOrigin )
+    origin = if configuration.origin?
+      validateOrigin configuration.origin
+    else
+      null
     scope = configuration.scope ? defaultScope
     if !( scope.startsWith "@" )
       throw new Error "Sky resolver scope must start with '@': #{ scope }"
     root = Path.resolve ( configuration.root ? process.cwd() )
     strict = configuration.strict ? false
+    if strict && ( !origin? )
+      throw new Error "Sky resolver requires an origin when strict is true"
     { origin, scope, root, strict }
   else
     throw new Error "Invalid Sky resolver configuration"
@@ -91,31 +95,10 @@ readHashesFile = ( filePath, fileCache ) ->
   else
     null
 
-computeRelPath = ({ baseDir, source, module, pkgName, shortName }) ->
-  if isString module?.path
-    pkgDir = Path.resolve baseDir, module.path
-    sourceAbs = Path.resolve baseDir, source
-    normalizeSlashes ( Path.relative pkgDir, sourceAbs )
-  else
-    marker = "node_modules/#{pkgName}/"
-    idx = source.indexOf marker
-    if idx != -1
-      normalizeSlashes ( source.slice idx + marker.length )
-    else
-      siblingDir = Path.resolve baseDir, "..", shortName
-      sourceAbs = Path.resolve baseDir, source
-      normalizeSlashes ( Path.relative siblingDir, sourceAbs )
-
-collectMatchCandidates = ({ baseDir, source, module, pkgName, shortName }) ->
-  candidates = []
-  if isString module?.path
-    candidates.push ( Path.resolve baseDir, module.path, ".sky/hashes.yaml" )
-  else if source.includes "node_modules/#{pkgName}/"
-    candidates.push (
-      Path.resolve baseDir, "node_modules", pkgName, ".sky/hashes.yaml"
-    )
-  candidates.push ( Path.resolve baseDir, "..", shortName, ".sky/hashes.yaml" )
-  candidates
+computeRelPath = ( baseDir, source, modulePath ) ->
+  pkgDir = Path.resolve baseDir, modulePath
+  sourceAbs = Path.resolve baseDir, source
+  normalizeSlashes ( Path.relative pkgDir, sourceAbs )
 
 isValidRelPath = ( relPath ) ->
   ( relPath? ) &&
@@ -123,23 +106,45 @@ isValidRelPath = ( relPath ) ->
   !( relPath.startsWith ".." ) &&
   !( Path.isAbsolute relPath )
 
-buildHashKey = ({ baseDir, pkgName, modulePath }) ->
-  "#{baseDir}\0#{pkgName}\0#{modulePath}"
-
 buildVersionKey = ( pkgName, version ) ->
   if ( isString version ) && ( version.length > 0 )
     "#{pkgName}@#{version}"
   else
     null
 
+evaluateMatch = ({ hashes, relPath, pkgName, strict }) ->
+  if hashes?[ relPath ]?
+    true
+  else if strict && ( relPath.startsWith "build/browser/" )
+    if hashes?
+      throw new Error "No hash for [ #{relPath} ] in [ #{pkgName} ]"
+    else
+      throw new Error "Missing .sky/hashes.yaml for [ #{pkgName} ]"
+  else
+    false
+
 class SkyResolver
   @make: ( configuration = {}) ->
     Object.assign ( new @ ), ( normalizeConfiguration configuration ),
       compressible: false
-      hashes: new Map()
       packageHashes: new Map()
       fileCache: new Map()
       activeBaseDir: null
+
+  configure: ( configuration = {}) ->
+    merged = {
+      scope: @scope
+      root: @root
+      strict: @strict
+      configuration...
+    }
+    if ( !( "origin" of configuration )) && ( @origin? )
+      merged.origin = @origin
+    Object.assign @, ( normalizeConfiguration merged )
+    @packageHashes.clear()
+    @fileCache.clear()
+    @activeBaseDir = null
+    @
 
   ensureDirMap: ( baseDir ) ->
     dirMap = @packageHashes.get baseDir
@@ -148,20 +153,13 @@ class SkyResolver
       @packageHashes.set baseDir, dirMap
     dirMap
 
-  recordHashes: ({ baseDir, pkgName, version, modulePath, hashes }) ->
-    hashKey = buildHashKey { baseDir, pkgName, modulePath }
+  recordHashes: ({ baseDir, pkgName, version, hashes }) ->
     versionKey = buildVersionKey pkgName, version
     dirMap = @ensureDirMap baseDir
-    if hashes?
-      @hashes.set hashKey, hashes
-      if versionKey?
-        dirMap.set versionKey, hashes
-      dirMap.set pkgName, hashes
-    else
-      @hashes.delete hashKey
-      if versionKey?
-        dirMap.set versionKey, null
-      dirMap.delete pkgName
+    value = hashes ? null
+    if versionKey?
+      dirMap.set versionKey, value
+    dirMap.set pkgName, value
     return
 
   loadHashes: ( candidates ) ->
@@ -183,56 +181,47 @@ class SkyResolver
       dirMap.get pkgName
     else
       candidates = [
-        Path.resolve baseDir, "node_modules", pkgName, ".sky/hashes.yaml"
         Path.resolve baseDir, "..", shortName, ".sky/hashes.yaml"
+        Path.resolve baseDir, shortName, ".sky/hashes.yaml"
         Path.resolve baseDir, ".sky/hashes.yaml"
       ]
       loaded = @loadHashes candidates
       if loaded?
-        targetDirMap = @ensureDirMap baseDir
-        if versionKey?
-          targetDirMap.set versionKey, loaded
-        targetDirMap.set pkgName, loaded
+        @recordHashes { baseDir, pkgName, version, hashes: loaded }
       loaded
 
-  match: ( context ) ->
-    pkgName = getPackageName context.module
-    shortName = getShortName pkgName, @scope
-    if !shortName?
+  matchLocalModule: ( context, shortName, pkgName ) ->
+    baseDir = Path.resolve ( context.cwd ? @root )
+    @activeBaseDir = baseDir
+    relPath = computeRelPath baseDir, context.source, context.module.path
+    if !( isValidRelPath relPath )
       false
     else
-      baseDir = Path.resolve ( context.cwd ? @root )
-      @activeBaseDir = baseDir
-      modulePath = context.module?.path ? ""
-      version = context.module?.version
-      relPath = computeRelPath {
-        baseDir
-        source: context.source
-        module: context.module
-        pkgName
-        shortName
-      }
-      if !( isValidRelPath relPath )
-        false
+      hashesPath = Path.resolve baseDir, context.module.path, ".sky/hashes.yaml"
+      hashes = readHashesFile hashesPath, @fileCache
+      @recordHashes
+        baseDir: baseDir
+        pkgName: pkgName
+        version: context.module.version
+        hashes: hashes
+      evaluateMatch { hashes, relPath, pkgName, strict: @strict }
+
+  match: ( context ) ->
+    if !@origin?
+      if @strict
+        throw new Error "Sky resolver requires an origin when strict is true"
       else
-        candidates = collectMatchCandidates {
-          baseDir
-          source: context.source
-          module: context.module
-          pkgName
-          shortName
-        }
-        hashes = @loadHashes candidates
-        @recordHashes { baseDir, pkgName, version, modulePath, hashes }
-        if hashes?[ relPath ]?
-          true
-        else if @strict && ( relPath.startsWith "build/browser/" )
-          if hashes?
-            throw new Error "No hash for [ #{relPath} ] in [ #{pkgName} ]"
-          else
-            throw new Error "Missing .sky/hashes.yaml for [ #{pkgName} ]"
-        else
-          false
+        false
+    else if ( context.source.includes "node_modules" ) ||
+            !( isString context.module?.path )
+      false
+    else
+      pkgName = getPackageName context.module
+      shortName = getShortName pkgName, @scope
+      if shortName?
+        @matchLocalModule context, shortName, pkgName
+      else
+        false
 
   encode: ( descriptor ) ->
     AtlasURL.encode descriptor
@@ -241,21 +230,25 @@ class SkyResolver
     AtlasURL.decode url
 
   resolve: ( url ) ->
+    if !@origin?
+      throw new Error "Sky resolver requires a configured origin"
     { module, path } = @decode url
     if ( !module?.scope? ) || ( !module?.name? )
       throw new Error "Sky resolver requires scoped module in URL: #{ url }"
     pkgName = "#{module.scope}/#{module.name}"
     relPath = stripLeadingSlash ( path ? "" )
-    hashes = @getHashes {
-      pkgName
-      shortName: module.name
-      version: module.version
-    }
-    hash = hashes?[ relPath ]
-    if ( isString hash ) && ( hash.length > 0 )
-      "#{@origin}/#{module.scope}/#{module.name}/#{hash}/#{relPath}"
+    if relPath.length == 0
+      "#{@origin}/#{pkgName}/"
     else
-      throw new Error "No hash for [ #{relPath} ] in [ #{pkgName} ]"
+      hashes = @getHashes
+        pkgName: pkgName
+        shortName: module.name
+        version: module.version
+      hash = hashes?[ relPath ]
+      if ( isString hash ) && ( hash.length > 0 )
+        "#{@origin}/#{pkgName}/#{hash}/#{relPath}"
+      else
+        throw new Error "No hash for [ #{relPath} ] in [ #{pkgName} ]"
 
 export default SkyResolver
 export { SkyResolver }

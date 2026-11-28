@@ -2,7 +2,7 @@ import { test } from "@dashkite/amen"
 import assert from "@dashkite/assert"
 import Trie from "../../src/categories/trie"
 import serialize from "../../src/functors/serialization"
-import { Registry } from "../../src/resolvers/index"
+import { Registry, Sky } from "../../src/resolvers/index"
 
 Targets =
   parent: "https://cdn.example.com/@dashkite/maeve@1.0.0/lib/index.js"
@@ -79,7 +79,7 @@ export default ->
       assert.deepEqual ( Array.from root.children ), Array.from children
 
     test "normalizes relative keys under HTTP scopes cleanly", ->
-      skyOrigin = "https://modules.dashkite.com"
+      skyOrigin = "https://modules.example.com"
       pkgBase = "#{skyOrigin}/@dashkite/wayland"
       scopeHref = "#{pkgBase}/abc12345/build/browser/src/sub/index.js"
       handleHref = "#{pkgBase}/def67890/build/browser/src/sub/handle.js"
@@ -126,4 +126,20 @@ export default ->
       assert.deepEqual map.scopes[ scopeHref ], expectedHttp
       assert.deepEqual map.scopes[ "file:///workspace/app/src/index.js" ],
         "./local": "file:///workspace/app/src/local.js"
+
+    test "serializes cdn@sky package-root scopes with trailing slash", ->
+      skyOrigin = "https://modules.example.com"
+      Registry.register "sky-scope-test", Sky.make origin: skyOrigin
+      root = Trie.make()
+      pkg = root.upsertPath [ "sky-scope-test/@dashkite/codex@0.9.30" ]
+      pkg.upsertPath [ "build", "browser", "src", "index.js" ]
+      pkg
+        .bindings
+        .set "@dashkite/joy",
+          "https://esm.sh/@dashkite/joy@0.7.5/build/browser/src/index.js"
+
+      map = serialize root, [ "sky-scope-test" ]
+      assert.deepEqual map.scopes[ "#{skyOrigin}/@dashkite/codex/" ],
+        "@dashkite/joy":
+          "https://esm.sh/@dashkite/joy@0.7.5/build/browser/src/index.js"
   ]

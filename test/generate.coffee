@@ -5,6 +5,16 @@ import Path from "node:path"
 import OS from "node:os"
 import generate from "../src/generate"
 import resolvers from "../src/presets/browser"
+import { Registry, Sky } from "../src/resolvers/index"
+
+createQueue = ->
+  pending = Promise.resolve()
+  ( action ) ->
+    next = pending.then action, action
+    pending = next
+    next
+
+enqueue = createQueue()
 
 assertStructure = ( map ) ->
   assert map?, "ImportMap should exist"
@@ -95,8 +105,72 @@ setupBrowserFixture = ( root ) ->
   await FS.writeFile ( Path.join appSrc, "main.js" ), mainSource
   appDir
 
-assertSkyBrowserMap = ( map ) ->
-  origin = "https://modules.dashkite.com/@dashkite/alpha"
+writePkg = ( dir, manifest, files ) ->
+  await FS.mkdir dir, recursive: true
+  await FS.writeFile ( Path.join dir, "package.json" ),
+    JSON.stringify manifest
+  for rel, content of files
+    full = Path.join dir, rel
+    await FS.mkdir ( Path.dirname full ), recursive: true
+    await FS.writeFile full, content
+  return
+
+setupHybridFixture = ( root ) ->
+  alphaDir = await writeAlphaPackage root
+  appDir = Path.join root, "app"
+  appSrc = Path.join appDir, "build", "browser", "src"
+  scopeDir = Path.join appDir, "node_modules", "@dashkite"
+  await FS.mkdir appSrc, recursive: true
+  await FS.mkdir scopeDir, recursive: true
+  await FS.symlink alphaDir, ( Path.join scopeDir, "alpha" ), "dir"
+
+  # Sibling ../beta has .sky/hashes.yaml for 0.9.30, while app installs
+  # published @dashkite/beta@0.5.0 in node_modules (must NOT use .sky!).
+  await writePkg ( Path.join root, "beta" ),
+    { name: "@dashkite/beta", version: "0.9.30" },
+    ".sky/hashes.yaml": "build/browser/src/index.js: SiblingBetaHash\n"
+    "build/browser/src/index.js": "export const beta = 'local';\n"
+
+  await writePkg ( Path.join scopeDir, "beta" ),
+    {
+      name: "@dashkite/beta"
+      version: "0.5.0"
+      exports: { ".": { browser: "./build/browser/src/index.js" }}
+    },
+    "build/browser/src/index.js":
+      "import { shared } from 'shared-dep';\nexport const beta = shared;\n"
+
+  # @dashkite/beta imports shared-dep@2.0.0 first, while local ../alpha
+  # imports shared-dep@1.0.0, forcing a package-root scope on ../alpha/
+  await writePkg ( Path.join alphaDir, "node_modules", "shared-dep" ),
+    { name: "shared-dep", version: "1.0.0", main: "index.js" },
+    "index.js": "export const shared = 'v1';\n"
+  await FS.writeFile ( Path.join alphaDir, "build/browser/src/handle.js" ),
+    "import { shared } from 'shared-dep';\nexport const handle = shared;\n"
+
+  await writePkg ( Path.join appDir, "node_modules", "shared-dep" ),
+    { name: "shared-dep", version: "2.0.0", main: "index.js" },
+    "index.js": "export const shared = 'v2';\n"
+
+  await writePkg ( Path.join appDir, "node_modules", "pluralize" ),
+    { name: "pluralize", version: "8.0.0", main: "pluralize.js" },
+    "pluralize.js": "module.exports = (w) => w + 's';\n"
+
+  await FS.writeFile ( Path.join appDir, "package.json" ),
+    JSON.stringify { name: "test-hybrid-app", version: "0.1.0" }
+  mainLines = [
+    "import { beta } from '@dashkite/beta';"
+    "import { main } from '@dashkite/alpha';"
+    "import { shared } from 'shared-dep';"
+    "import pluralize from 'pluralize';"
+    "console.log(main(), beta, shared, pluralize);"
+  ]
+  await FS.writeFile ( Path.join appSrc, "main.js" ),
+    "#{ mainLines.join "\n" }\n"
+  appDir
+
+assertSkyBrowserMap = ( map, originBase ) ->
+  origin = "#{originBase}/@dashkite/alpha"
   indexUrl = "#{origin}/HIndex01/build/browser/src/index.js"
   handleUrl = "#{origin}/HHandl02/build/browser/src/handle.js"
   onceUrl = "#{origin}/HOnce003/build/browser/src/helpers/once.js"
@@ -128,20 +202,76 @@ export default ->
       assertStructure map
       assertURLs map
 
+    test "skips cdn@sky until configured with explicit origin", ->
+      await enqueue ->
+        root = await FS.mkdtemp Path.join OS.tmpdir(), "atlas-gen-unconf-"
+        try
+          appDir = await setupBrowserFixture root
+          Registry.register "cdn@sky", Sky.make()
+          map = await generate [ "main.js" ],
+            cwd: appDir
+            source: "build/browser/src"
+            platform: "browser"
+            resolvers: [ "application", "cdn@sky", "local@default", "cdn@esm" ]
+          assertStructure map
+          assertURLs map
+          assert ( map.imports[ "@dashkite/alpha" ].startsWith "file://" ),
+            "Unconfigured cdn@sky should fall through to local@default"
+          assert.equal map.imports[ "third-party-lib" ],
+            "https://esm.sh/third-party-lib@2.0.0/index.js"
+        finally
+          await FS.rm root, recursive: true, force: true
+
     test "resolves @dashkite modules via cdn@sky with unpkg fallback", ->
-      root = await FS.mkdtemp Path.join OS.tmpdir(), "atlas-gen-"
-      try
-        appDir = await setupBrowserFixture root
-        map = await generate [ "main.js" ],
-          cwd: appDir
-          source: "build/browser/src"
-          platform: "browser"
-          resolvers: resolvers
-        assertStructure map
-        assertURLs map
-        assertSkyBrowserMap map
-      finally
-        await FS.rm root, recursive: true, force: true
+      await enqueue ->
+        root = await FS.mkdtemp Path.join OS.tmpdir(), "atlas-gen-"
+        skyOrigin = "https://modules.example.com"
+        try
+          appDir = await setupBrowserFixture root
+          Registry.register "cdn@sky", Sky.make origin: skyOrigin
+          map = await generate [ "main.js" ],
+            cwd: appDir
+            source: "build/browser/src"
+            platform: "browser"
+            resolvers: resolvers
+          assertStructure map
+          assertURLs map
+          assertSkyBrowserMap map, skyOrigin
+        finally
+          Registry.register "cdn@sky", Sky.make()
+          await FS.rm root, recursive: true, force: true
+
+    test "isolates local cdn@sky modules from node_modules on cdn@esm", ->
+      await enqueue ->
+        root = await FS.mkdtemp Path.join OS.tmpdir(), "atlas-gen-hybrid-"
+        skyOrigin = "https://modules.example.com"
+        try
+          appDir = await setupHybridFixture root
+          Registry.register "cdn@sky", Sky.make origin: skyOrigin
+          esmMap = await generate [ "main.js" ],
+            cwd: appDir
+            source: "build/browser/src"
+            platform: "browser"
+            conditions: [ "browser" ]
+            resolvers: [ "application", "cdn@sky", "cdn@esm" ]
+          assertStructure esmMap
+          assertURLs esmMap
+
+          expectedAlpha =
+            "#{skyOrigin}/@dashkite/alpha/HIndex01/build/browser/src/index.js"
+          assert.equal esmMap.imports[ "@dashkite/alpha" ], expectedAlpha
+          assert.equal esmMap.imports[ "@dashkite/beta" ],
+            "https://esm.sh/@dashkite/beta@0.5.0/build/browser/src/index.js"
+          assert.equal esmMap.imports[ "pluralize" ],
+            "https://esm.sh/pluralize@8.0.0/pluralize.js"
+          assert.equal esmMap.imports[ "shared-dep" ],
+            "https://esm.sh/shared-dep@2.0.0/index.js"
+          alphaRootScope = "#{skyOrigin}/@dashkite/alpha/"
+          assert.equal esmMap.scopes[ alphaRootScope ]?[ "shared-dep" ],
+            "https://esm.sh/shared-dep@1.0.0/index.js"
+        finally
+          Registry.register "cdn@sky", Sky.make()
+          await FS.rm root, recursive: true, force: true
 
     test "rejects invalid entries at boundary", ->
       await assert.rejects -> await generate ""

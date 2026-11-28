@@ -18,14 +18,14 @@ Public entry points MUST validate preconditions and fail fast on contract violat
   - [`Resolvers.Local`](reference.md#local): Factory (`Local.make`) configuring local workspace or metarepo package resolution via `config.root` and `config.patterns`.
   - [`Resolvers.Node`](reference.md#node): Factory (`Node.make`) configuring `node_modules` package resolution relative to `config.root`.
   - [`Resolvers.CDN`](reference.md#cdn): Factory (`CDN.make`) configuring remote HTTP CDN resolution via URL Codex templates (`config.template`).
-  - [`Resolvers.Sky`](reference.md#sky): Factory (`Sky.make`) configuring Sky module CDN resolution backed by `.sky/hashes.yaml` content hashes (`config.origin`, `config.scope`, `config.root`, `config.strict`, `compressible: false`).
+  - [`Resolvers.Sky`](reference.md#sky): Factory (`Sky.make`) configuring Sky module CDN resolution for local workspace/metarepo packages outside `node_modules` backed by `.sky/hashes.yaml` content hashes (`config.origin`, `config.scope`, `config.root`, `config.strict`, `compressible: false`). Remains inactive (`origin: null`, `match` returns `false`) until an explicit `config.origin` is supplied (`strict: true` requires `origin`).
 - **Resolver Protocol**:
   - [`match`](reference.md#resolver-protocol), [`encode`](reference.md#resolver-protocol), [`decode`](reference.md#resolver-protocol), [`resolve`](reference.md#resolver-protocol): The public extension protocol implemented by custom and built-in resolvers.
   - **Contract-Enforcing Proxy Boundary**: Because custom resolvers are external implementations, Atlas cannot rely on implementors to enforce protocol contracts, nor can protocol method responses be validated solely at construction or registration time. Values returned from resolver protocol methods (`match`, `encode`, `decode`, `resolve`) are external boundary inputs and MUST be validated by the contract-enforcing proxy (`ResolverRegistry` / `MetaResolver`). Built-in resolvers (`Application`, `Local`, `Node`, `CDN`, `Sky`) validate their configuration at construction time (`.make(config)`), while their protocol methods rely on the proxy to validate responses rather than duplicating defensive checks.
 - **Environment Presets (`@dashkite/atlas/presets`, `@dashkite/atlas/presets/*`)**:
   - [`presets`](reference.md#presets) (`@dashkite/atlas/presets`): Exports `{ node, browser }` preset key arrays.
   - [`presets/node`](reference.md#presets) (`@dashkite/atlas/presets/node`): Registers default `application`, `local@default`, and `node` resolvers and exports `["application", "local@default", "node"]`.
-  - [`presets/browser`](reference.md#presets) (`@dashkite/atlas/presets/browser`): Registers default `application`, `cdn@sky`, `local@default`, `cdn@unpkg`, `cdn@jsdelivr`, and `cdn@esm` resolvers and exports `["application", "cdn@sky", "local@default", "cdn@unpkg"]`.
+  - [`presets/browser`](reference.md#presets) (`@dashkite/atlas/presets/browser`): Registers default `application`, inactive `cdn@sky` (`origin: null` until configured with an explicit `origin`), `local@default`, `cdn@unpkg`, `cdn@jsdelivr`, and `cdn@esm` resolvers and exports `["application", "cdn@sky", "local@default", "cdn@unpkg"]`.
 - **Canonical URL Codec (`AtlasURL`)**:
   - [`AtlasURL.encode`](reference.md#atlasurl) and [`AtlasURL.decode`](reference.md#atlasurl): Symmetrically encodes and decodes canonical `atlas://` URLs and dependency descriptors (`{ resolver, module, path }` or `{ resolver, path }`).
 
@@ -36,7 +36,7 @@ Callers at these boundaries are trusted.
 These functions and classes operate on contract trust and MUST NOT duplicate defensive guards.
 
 - **Dependency Analysis & Ingestion Subsystem (`src/helpers/analyze.coffee`, `src/helpers/module.coffee`, `src/ingest.coffee`)**:
-  - `analyze` (`src/helpers/analyze.coffee`): Runs `esbuild` dependency discovery and yields dependency descriptors (`{ source, module, import }`).
+  - `analyze` (`src/helpers/analyze.coffee`): Runs `esbuild` dependency discovery and yields dependency descriptors (`{ source: { path }, module, import }`).
   - `ModuleCache` (`src/helpers/module.coffee`): Instance-scoped upward directory scanner and cache for locating and normalizing nearest `package.json` manifests during `analyze`.
   - `ingest`, `entryPoint`, `ModuleURLResolver`, `ModuleGraphBuilder`
     (`src/ingest.coffee`): Consumes the dependency stream from `analyze`,

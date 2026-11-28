@@ -111,13 +111,14 @@ Matches dependencies residing within `node_modules` and resolves canonical `atla
 ### Sky
 
 $Sky.make: [config] \to resolver$
+$sky.configure: [config] \to resolver$
 
-Matches scoped packages under `config.scope` whose resolved file path appears in `.sky/hashes.yaml` (checking `Path.resolve(baseDir, module.path, ".sky/hashes.yaml")` first, then sibling `Path.resolve(baseDir, "..", shortName, ".sky/hashes.yaml")`), and resolves canonical `atlas://cdn@sky/...` URLs to `"#{origin}/#{scope}/#{name}/#{hash}/#{relPath}"`. Exposes `compressible: false` so per-file content-hashed targets are never collapsed into directory prefix bindings.
+Matches local workspace/metarepo scoped packages outside `node_modules` (`!(context.source.includes "node_modules")`) under `config.scope` whose resolved file path appears in that local package's own `.sky/hashes.yaml` (`Path.resolve(baseDir, module.path, ".sky/hashes.yaml")`), and resolves canonical `atlas://cdn@sky/...` URLs to `"#{origin}/#{scope}/#{name}/#{hash}/#{relPath}"` (or `"#{origin}/#{scope}/#{name}/"` for package-root scope prefixes when `relPath` is empty). Exposes `compressible: false` so per-file content-hashed targets are never collapsed into directory prefix bindings.
 
-- **`config.origin`** *(String, default: `"https://modules.dashkite.com"`)*: HTTP/HTTPS CDN origin URL (trailing slash stripped).
+- **`config.origin`** *(String, optional, default: `null`)*: HTTP/HTTPS CDN origin URL (trailing slash stripped). Required to activate `Sky`; when omitted (`null`), `match` returns `false` (or throws if `strict` is `true`) and `resolve` throws `"Sky resolver requires a configured origin"`. Passing `""`, `null`, or a non-HTTP(S) URL throws a configuration error.
 - **`config.scope`** *(String, default: `"@dashkite"`)*: Package scope prefix claimed by the resolver (must begin with `"@"`).
 - **`config.root`** *(String, default: `process.cwd()`)*: Base directory fallback used when `context.cwd` is omitted or `resolve` runs without prior `match`.
-- **`config.strict`** *(Boolean, default: `false`)*: When `true`, throws immediately during `match` if a matching scoped file under `build/browser/` lacks `.sky/hashes.yaml` or a hash entry for its relative path.
+- **`config.strict`** *(Boolean, default: `false`)*: Requires an explicit `config.origin` at configuration time (`"Sky resolver requires an origin when strict is true"`), and throws immediately during `match` if a matching local scoped file under `build/browser/` lacks `.sky/hashes.yaml` or a hash entry for its relative path.
 
 ---
 
@@ -125,7 +126,7 @@ Matches scoped packages under `config.scope` whose resolved file path appears in
 
 - **`@dashkite/atlas/presets`**: Exports `{ node, browser }`.
 - **`@dashkite/atlas/presets/node`**: Registers default `application`, `local@default` (`root: process.cwd()`), and `node` resolvers, and exports `["application", "local@default", "node"]`.
-- **`@dashkite/atlas/presets/browser`**: Registers default `application`, `cdn@sky`, `local@default`, `cdn@unpkg`, `cdn@jsdelivr`, and `cdn@esm` resolvers, and exports `["application", "cdn@sky", "local@default", "cdn@unpkg"]`.
+- **`@dashkite/atlas/presets/browser`**: Registers default `application`, inactive `cdn@sky` (`origin: null` until configured with an explicit `origin`), `local@default`, `cdn@unpkg`, `cdn@jsdelivr`, and `cdn@esm` resolvers, and exports `["application", "cdn@sky", "local@default", "cdn@unpkg"]`.
 
 ---
 

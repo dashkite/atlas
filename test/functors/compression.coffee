@@ -77,7 +77,8 @@ export default ->
         handle
 
     test "skips compressing targets of non-compressible custom resolvers", ->
-      Registry.register "cdn@custom-sky", Sky.make()
+      Registry.register "cdn@custom-sky",
+        Sky.make origin: "https://modules.example.com"
       { root, index, handle } = createSkyFixture "cdn@custom-sky"
       compress root, [ "cdn@custom-sky" ]
       application = root.children.get "app"

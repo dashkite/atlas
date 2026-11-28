@@ -4,7 +4,7 @@
 
 [![Hippocratic License HL3-CORE](https://img.shields.io/static/v1?label=Hippocratic%20License&message=HL3-CORE&labelColor=5e2751&color=bc8c3d)](https://firstdonoharm.dev/version/3/0/core.html)
 
-Atlas is a library that analyzes module dependencies and transforms them into either compacted, optimized JavaScript import maps (`generate`) or self-contained ZIP archives suitable for Node.js and AWS Lambda execution (`bundle`). It provides a configurable system of resolvers (`Application`, `Local`, `Node`, and `CDN`) for translating dependencies between physical paths, canonical `atlas://` URLs, and target runtime URLs.
+Atlas is a library that analyzes module dependencies and transforms them into either compacted, optimized JavaScript import maps (`generate`) or self-contained ZIP archives suitable for Node.js and AWS Lambda execution (`bundle`). It provides a configurable system of resolvers (`Application`, `Local`, `Node`, `CDN`, and `Sky`) for translating dependencies between physical paths, canonical `atlas://` URLs, and target runtime URLs.
 
 ## Features
 
@@ -27,8 +27,12 @@ pnpm install @dashkite/atlas
 ### Generating an Import Map
 
 ```coffeescript
-import { generate } from "@dashkite/atlas"
+import { generate, Resolvers } from "@dashkite/atlas"
 import browserResolvers from "@dashkite/atlas/presets/browser"
+
+# Optional: activate cdn@sky with an explicit module CDN origin
+Resolvers.Registry.register "cdn@sky",
+  Resolvers.Sky.make origin: "https://modules.example.com"
 
 do ->
   map = await generate "index.js",
@@ -37,6 +41,8 @@ do ->
     resolvers: browserResolvers
   console.log JSON.stringify map, null, 2
 ```
+
+> **Note:** `presets/browser` registers `cdn@sky` with `origin: null` so it stays inactive until explicitly configured via `Resolvers.Sky.make({ origin })` (for example, by `@dashkite/genie-atlas` using `DRN.resolve`). When unconfigured, `cdn@sky` skips matching and falls through to `local@default` and `cdn@unpkg`.
 
 ### Creating an Application Bundle (ZIP)
 

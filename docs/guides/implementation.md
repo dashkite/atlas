@@ -279,7 +279,7 @@ The `getURL` function simply constructs a URL from the import specifier and the 
 The Sky generator constructor function takes an origin:
 
 ```coffeescript
-Sky.make origin: "https://modules.dashkite.com"
+Sky.make origin: "https://modules.example.com"
 ```
 
 Specifying the origin allows us to generate it at build time based on the Sky environment. For example, here’s how we set it in the Genie Import Maps preset:
